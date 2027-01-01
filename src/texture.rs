@@ -242,8 +242,10 @@ pub fn swizzle_sheet(
     sheet_height: u32
 ) -> Vec<[u8; 4]> {
 
-    // we initialise an empty sheet to fill with the new values
-    let mut swizzled_sheet = vec![[0u8; 4]; texture_sheet.len()];
+    // the GPU reads the sheet tile by tile : the 64 pixels of the first 8x8 grid, then the 64 pixels
+    // of the grid on its right, etc... so the grids have to be written one after the other
+    // and NOT put back at their x, y position like in a normal image
+    let mut swizzled_sheet: Vec<[u8; 4]> = Vec::with_capacity(texture_sheet.len());
 
     let mut grid = [[0u8; 4]; 64];
 
@@ -256,11 +258,9 @@ pub fn swizzle_sheet(
                 grid[px] = texture_sheet[(y_8 + px/8) * sheet_width as usize + x_8 + px % 8];
             }
             
-            // we swizzle that sht and put it in the new sheet
+            // we swizzle that grid and add it at the end of the new sheet
             swizzle_grid(&mut grid);
-            for px in 0..64 {
-                swizzled_sheet[(y_8 + px / 8) * sheet_width as usize + x_8 + px % 8] = grid[px];
-            }
+            swizzled_sheet.extend_from_slice(&grid);
         }
     }
     return swizzled_sheet
@@ -333,3 +333,41 @@ pub fn glyph_to_tglp_data_conversion(
 }
 
 //-----------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // where the 3DS GPU looks for the pixel (x, y) : tiles are stored one after the other,
+    // and inside a tile the bits of x and y are interleaved (Morton order)
+    fn gpu_pixel_index(x: usize, y: usize, sheet_width: usize) -> usize {
+        let tile = (y / 8) * (sheet_width / 8) + x / 8;
+        let mut index_in_tile = 0;
+        for bit in 0..3 {
+            index_in_tile |= ((x >> bit) & 1) << (2 * bit);
+            index_in_tile |= ((y >> bit) & 1) << (2 * bit + 1);
+        }
+        tile * 64 + index_in_tile
+    }
+
+    #[test]
+    fn swizzled_sheet_is_readable_by_the_gpu() {
+        // several tiles wide and high, to catch tiles stored in the wrong place
+        for (width, height) in [(8, 8), (32, 16), (16, 64)] {
+            // every pixel is unique
+            let sheet: Vec<[u8; 4]> = (0..width * height).map(|i: u32| i.to_le_bytes()).collect();
+            let swizzled = swizzle_sheet(&sheet, width, height);
+
+            assert_eq!(swizzled.len(), sheet.len());
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    assert_eq!(
+                        swizzled[gpu_pixel_index(x, y, width as usize)],
+                        sheet[y * width as usize + x],
+                        "pixel ({x}, {y}) of the {width}x{height} sheet"
+                    );
+                }
+            }
+        }
+    }
+}
